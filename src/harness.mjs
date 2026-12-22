@@ -1,4 +1,5 @@
 import { Agent, AgentBusyError, CursorAgentError } from "@cursor/sdk";
+import { resolveCursorSdkModel } from "./model-selection.mjs";
 import { withCursorSdkConnectionGate } from "./connection-gate.mjs";
 import {
   DEFAULT_MAX_ATTEMPTS,
@@ -40,23 +41,6 @@ function resolveApiKey() {
   return key;
 }
 
-function normalizeCursorSdkModelId(modelId) {
-  const id = modelId?.trim();
-  if (!id || id === "auto" || id === "auto-smart") {
-    return "default";
-  }
-  return id;
-}
-
-function resolveModelId(params, pluginConfig) {
-  const fromRun = params.modelId?.trim();
-  if (fromRun) {
-    return normalizeCursorSdkModelId(fromRun);
-  }
-  const fallback = pluginConfig?.defaultModel?.trim();
-  return normalizeCursorSdkModelId(fallback) || "default";
-}
-
 function resolveCwd(params, pluginConfig) {
   const configured = pluginConfig?.cwd?.trim();
   return configured || params.workspaceDir || process.cwd();
@@ -83,15 +67,17 @@ function formatCursorSdkError(err) {
   return text || undefined;
 }
 
-async function sendPrompt(agent, prompt) {
+async function sendPrompt(agent, prompt, model) {
+  // SDK send overrides are sticky. Explicitly select each turn after resume
+  // so a previous Router mode cannot leak into the current selection.
   try {
-    return await agent.send(prompt);
+    return await agent.send(prompt, { model });
   } catch (err) {
     if (!isActiveRunError(err)) {
       throw err;
     }
     // Recovery for local agents left wedged after gateway restart or crash.
-    return await agent.send(prompt, { local: { force: true } });
+    return await agent.send(prompt, { model, local: { force: true } });
   }
 }
 
@@ -103,7 +89,7 @@ async function prepareCursorSdkRetry(params) {
 
 async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
   const apiKey = resolveApiKey();
-  const modelId = resolveModelId(params, pluginConfig);
+  const model = await resolveCursorSdkModel(params, pluginConfig, apiKey);
   const cwd = resolveCwd(params, pluginConfig);
   const boundAgentId = forceFresh
     ? undefined
@@ -111,7 +97,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
 
   const baseOptions = {
     apiKey,
-    model: { id: modelId },
+    model,
     local: { cwd },
   };
 
@@ -119,6 +105,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
     return {
       agent: await Agent.resume(boundAgentId, baseOptions),
       agentId: boundAgentId,
+      model,
       resumed: true,
     };
   }
@@ -127,6 +114,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
   return {
     agent,
     agentId: agent.agentId,
+    model,
     resumed: false,
   };
 }
@@ -185,8 +173,9 @@ export function createCursorSdkHarness(pluginConfig = {}) {
         const startedAt = Date.now();
         let agent;
         let agentId;
+        let model;
         try {
-          ({ agent, agentId } = await openAgent(params, pluginConfig, { forceFresh }));
+          ({ agent, agentId, model } = await openAgent(params, pluginConfig, { forceFresh }));
           forceFresh = false;
         } catch (err) {
           if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
@@ -233,7 +222,7 @@ export function createCursorSdkHarness(pluginConfig = {}) {
           }
 
           dispatchUncertain = true;
-          const run = await sendPrompt(agent, headroom.prompt);
+          const run = await sendPrompt(agent, headroom.prompt, model);
           const stream = run.stream();
 
           // Drain the stream and await the terminal result together. Attach inert
