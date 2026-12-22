@@ -1,4 +1,5 @@
 import { Agent, AgentBusyError, CursorAgentError } from "@cursor/sdk";
+import { resolveCursorSdkModel } from "./model-selection.mjs";
 import { withCursorSdkConnectionGate } from "./connection-gate.mjs";
 import {
   DEFAULT_MAX_ATTEMPTS,
@@ -7,7 +8,7 @@ import {
   retryDelayMs,
   sleep,
 } from "./retry.mjs";
-import { drainSdkStream, resolveStreamedFinalText } from "./stream-bridge.mjs";
+import { createStreamState, drainSdkStream, resolveStreamedFinalText } from "./stream-bridge.mjs";
 import { flushFinalPartialReply } from "./final-partial.mjs";
 import {
   buildFailureResult,
@@ -34,27 +35,10 @@ function resolveApiKey() {
   const key = process.env.CURSOR_API_KEY?.trim();
   if (!key) {
     throw new Error(
-      "CURSOR_API_KEY is not set. Configure Cursor SDK provider auth or export CURSOR_API_KEY.",
+      "CURSOR_API_KEY is not set. Export CURSOR_API_KEY in the gateway process environment.",
     );
   }
   return key;
-}
-
-function normalizeCursorSdkModelId(modelId) {
-  const id = modelId?.trim();
-  if (!id || id === "auto" || id === "auto-smart") {
-    return "default";
-  }
-  return id;
-}
-
-function resolveModelId(params, pluginConfig) {
-  const fromRun = params.modelId?.trim();
-  if (fromRun) {
-    return normalizeCursorSdkModelId(fromRun);
-  }
-  const fallback = pluginConfig?.defaultModel?.trim();
-  return normalizeCursorSdkModelId(fallback) || "default";
 }
 
 function resolveCwd(params, pluginConfig) {
@@ -83,15 +67,17 @@ function formatCursorSdkError(err) {
   return text || undefined;
 }
 
-async function sendPrompt(agent, prompt) {
+async function sendPrompt(agent, prompt, model) {
+  // SDK send overrides are sticky. Explicitly select each turn after resume
+  // so a previous Router mode cannot leak into the current selection.
   try {
-    return await agent.send(prompt);
+    return await agent.send(prompt, { model });
   } catch (err) {
     if (!isActiveRunError(err)) {
       throw err;
     }
     // Recovery for local agents left wedged after gateway restart or crash.
-    return await agent.send(prompt, { local: { force: true } });
+    return await agent.send(prompt, { model, local: { force: true } });
   }
 }
 
@@ -103,7 +89,7 @@ async function prepareCursorSdkRetry(params) {
 
 async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
   const apiKey = resolveApiKey();
-  const modelId = resolveModelId(params, pluginConfig);
+  const model = await resolveCursorSdkModel(params, pluginConfig, apiKey);
   const cwd = resolveCwd(params, pluginConfig);
   const boundAgentId = forceFresh
     ? undefined
@@ -111,7 +97,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
 
   const baseOptions = {
     apiKey,
-    model: { id: modelId },
+    model,
     local: { cwd },
   };
 
@@ -119,6 +105,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
     return {
       agent: await Agent.resume(boundAgentId, baseOptions),
       agentId: boundAgentId,
+      model,
       resumed: true,
     };
   }
@@ -127,6 +114,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
   return {
     agent,
     agentId: agent.agentId,
+    model,
     resumed: false,
   };
 }
@@ -185,8 +173,9 @@ export function createCursorSdkHarness(pluginConfig = {}) {
         const startedAt = Date.now();
         let agent;
         let agentId;
+        let model;
         try {
-          ({ agent, agentId } = await openAgent(params, pluginConfig, { forceFresh }));
+          ({ agent, agentId, model } = await openAgent(params, pluginConfig, { forceFresh }));
           forceFresh = false;
         } catch (err) {
           if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
@@ -202,6 +191,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
         }
 
         await using _agent = agent;
+        // Keep live state even when wait() rejects before stream drain or a
+        // final callback/persistence operation fails after tools executed.
+        const state = createStreamState();
+        let dispatchUncertain = false;
+        let streamSettled = false;
 
         try {
           params.onExecutionPhase?.({
@@ -227,7 +221,8 @@ export function createCursorSdkHarness(pluginConfig = {}) {
             });
           }
 
-          const run = await sendPrompt(agent, headroom.prompt);
+          dispatchUncertain = true;
+          const run = await sendPrompt(agent, headroom.prompt, model);
           const stream = run.stream();
 
           // Drain the stream and await the terminal result together. Attach inert
@@ -253,27 +248,29 @@ export function createCursorSdkHarness(pluginConfig = {}) {
                 idleTimeoutMs: watchdog.idleTimeoutMs,
                 abortSignal: params.abortSignal,
               }),
-          });
+          }, state);
+          streamPromise.then(
+            () => { streamSettled = true; },
+            () => { streamSettled = true; },
+          );
           const waitPromise = run.wait();
           streamPromise.catch(() => {});
           waitPromise.catch(() => {});
 
-          let state;
           let result;
           try {
-            const wrappedStreamPromise = streamPromise.then((value) => {
-              state = value;
-              return value;
-            });
-            [state, result] = await raceWithRunTimeoutAndAbort(
-              Promise.all([wrappedStreamPromise, waitPromise]),
+            [, result] = await raceWithRunTimeoutAndAbort(
+              Promise.all([streamPromise, waitPromise]),
               {
                 runTimeoutMs: watchdog.runTimeoutMs,
                 abortSignal: params.abortSignal,
               },
             );
+            dispatchUncertain = false;
           } catch (err) {
-            const partialState = state ?? err?.cursorSdkStreamState;
+            const partialState = state;
+            // Tools may still execute before their events have been observed.
+            if (!streamSettled) partialState.hadPotentialSideEffects = true;
             if (err instanceof CursorSdkWatchdogError) {
               console.warn(
                 `[cursor-sdk] ${err.message} (model=${params.modelId ?? "auto"}, session=${
@@ -291,7 +288,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
             if (params.abortSignal?.aborted) {
               throw err;
             }
-            if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
+            if (
+              attempt < DEFAULT_MAX_ATTEMPTS &&
+              !state.hadPotentialSideEffects &&
+              isRetryableCursorSdkError(err)
+            ) {
               await prepareCursorSdkRetry(params);
               forceFresh = true;
               continue;
@@ -310,6 +311,7 @@ export function createCursorSdkHarness(pluginConfig = {}) {
               state.lastError;
             if (
               attempt < DEFAULT_MAX_ATTEMPTS &&
+              !state.hadPotentialSideEffects &&
               isRetryableCursorSdkRunFailure({
                 elapsedMs,
                 lastError: terminalError,
@@ -357,7 +359,8 @@ export function createCursorSdkHarness(pluginConfig = {}) {
 
           return buildSuccessResult(params, state, agentId, resultText);
         } catch (err) {
-          const partialState = err?.cursorSdkStreamState;
+          const partialState = state;
+          if (dispatchUncertain) partialState.hadPotentialSideEffects = true;
           if (err instanceof CursorSdkWatchdogError) {
             console.warn(
               `[cursor-sdk] ${err.message} (model=${params.modelId ?? "auto"}, session=${
@@ -378,7 +381,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
               externalAbort: true,
             });
           }
-          if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
+          if (
+            attempt < DEFAULT_MAX_ATTEMPTS &&
+            !state.hadPotentialSideEffects &&
+            isRetryableCursorSdkError(err)
+          ) {
             await prepareCursorSdkRetry(params);
             forceFresh = true;
             continue;

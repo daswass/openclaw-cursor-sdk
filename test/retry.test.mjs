@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConnectError } from "@connectrpc/connect";
 import {
   isRetryableCursorSdkError,
   isRetryableCursorSdkRunFailure,
@@ -17,7 +16,7 @@ test("retryDelayMs uses exponential backoff with cap", () => {
 
 test("isRetryableCursorSdkError recognizes benign transport faults", () => {
   // Arrange
-  const err = new ConnectError("[internal] write ECANCELED");
+  const err = Object.assign(new Error("[internal] write ECANCELED"), { name: "ConnectError" });
 
   // Act // Assert
   assert.equal(isRetryableCursorSdkError(err), true);

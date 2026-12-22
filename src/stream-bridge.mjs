@@ -4,17 +4,11 @@
 
 import { inferToolMetaFromArgs } from "openclaw/plugin-sdk/agent-harness-runtime";
 
-const MUTATING_TOOLS = new Set([
-  "shell",
-  "write",
-  "edit",
-  "delete",
-  "apply_patch",
-  "str_replace",
-  "search_replace",
-  "patch",
-  "mcp",
-  "task",
+// Only known read-only native tools are replay-safe. New SDK tools, MCP
+// calls and delegation are unknown, not implicitly safe. Shell is never
+// classified from its command text.
+const READ_ONLY_TOOLS = new Set([
+  "read", "ls", "glob", "grep", "readlints", "semanticsearch",
 ]);
 
 function normalizeToolName(name) {
@@ -23,7 +17,7 @@ function normalizeToolName(name) {
 
 function isMutatingTool(name) {
   const key = normalizeToolName(name).toLowerCase();
-  return MUTATING_TOOLS.has(key);
+  return !READ_ONLY_TOOLS.has(key);
 }
 
 async function emitToolAgentEvent(callbacks, payload) {
@@ -123,6 +117,8 @@ async function emitToolUpdate(state, callbacks, { callId, name, args }) {
 }
 
 async function emitToolStart(state, callbacks, { callId, name, args }) {
+  // Record risk before any channel callback can fail (including duplicates).
+  if (isMutatingTool(name)) state.hadPotentialSideEffects = true;
   if (state.startedToolCallIds.has(callId)) {
     await emitToolUpdate(state, callbacks, { callId, name, args });
     return;
@@ -146,9 +142,6 @@ async function emitToolStart(state, callbacks, { callId, name, args }) {
   const detailMode = callbacks.toolProgressDetail ?? "explain";
   const meta = inferToolMetaFromArgs(name, args, { detailMode });
   state.toolMetaById.set(callId, { toolName: name, meta });
-  if (isMutatingTool(name)) {
-    state.hadPotentialSideEffects = true;
-  }
 
   await emitToolAgentEvent(callbacks, {
     stream: "tool",
@@ -172,6 +165,7 @@ async function emitToolStart(state, callbacks, { callId, name, args }) {
 async function handleToolCallEvent(event, state, callbacks) {
   const callId = event.call_id;
   const name = normalizeToolName(event.name);
+  if (isMutatingTool(name)) state.hadPotentialSideEffects = true;
   if (!callId || !name) {
     return state;
   }
@@ -271,6 +265,11 @@ export async function bridgeSdkStreamEvent(event, state, callbacks) {
         }
       }
 
+      // Mark risk before the boundary callback, which can itself throw.
+      if (toolUseBlocks.some((block) => isMutatingTool(block.name))) {
+        state.hadPotentialSideEffects = true;
+      }
+
       // Reset channel tool-progress draft before tools (Codex assistant boundary).
       if (toolUseBlocks.length > 0) {
         await notifyToolProgressBoundary(callbacks);
@@ -360,8 +359,7 @@ export function resolveStreamedFinalText(state) {
   return state.assistantText;
 }
 
-export async function drainSdkStream(stream, callbacks) {
-  const state = createStreamState();
+export async function drainSdkStream(stream, callbacks, state = createStreamState()) {
   // Prefer an explicit iterator so we can race each next() against idle/abort
   // watchdogs. A plain `for await` ignores OpenClaw abortSignal until the SDK
   // itself yields or rejects — which is exactly how hung turns wedge the gate.

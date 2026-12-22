@@ -43,7 +43,13 @@
       },
       "defaultModel": {
         "type": "string",
-        "description": "Fallback Cursor model id when the resolved OpenClaw model id is unavailable (default: default)."
+        "description": "Cursor model id used only when no OpenClaw model id is supplied (default: default). Never substitutes for an unavailable requested model."
+      },
+      "routerMode": {
+        "type": "string",
+        "enum": ["cost", "balanced", "intelligence"],
+        "default": "balanced",
+        "description": "Router optimization mode for auto-smart only: Cost, Balance, or Intelligence. Must be enabled in the account catalog. Does not change default or auto routing."
       },
       "streamThinkingToChannels": {
         "type": "boolean",
