@@ -5,6 +5,48 @@ import {
   createStreamState,
 } from "../src/stream-bridge.mjs";
 
+test("native tool names and unknown tools are classified conservatively", async () => {
+  for (const name of ["Shell", "StrReplace", "ApplyPatch", "mcp__mail__send", "Task", "FutureTool"]) {
+    const state = createStreamState();
+    await bridgeSdkStreamEvent({ type: "tool_call", name, call_id: name, status: "error" }, state, {});
+    assert.equal(state.hadPotentialSideEffects, true, name);
+  }
+  for (const name of ["Read", "LS", "Glob", "Grep", "ReadLints", "SemanticSearch"]) {
+    const state = createStreamState();
+    await bridgeSdkStreamEvent({ type: "tool_call", name, call_id: name, status: "running" }, state, {});
+    assert.equal(state.hadPotentialSideEffects, false, name);
+  }
+});
+
+test("malformed tool events cannot silently declare replay safe", async () => {
+  for (const event of [
+    { type: "tool_call", name: "Write", status: "completed" },
+    { type: "tool_call", call_id: "unknown", status: "running" },
+  ]) {
+    const state = createStreamState();
+    await bridgeSdkStreamEvent(event, state, {});
+    assert.equal(state.hadPotentialSideEffects, true);
+  }
+});
+
+test("assistant tool_use marks risk before a boundary callback throws", async () => {
+  const state = createStreamState();
+  await assert.rejects(bridgeSdkStreamEvent({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id: "edit", name: "StrReplace", input: {} }] },
+  }, state, { onAssistantMessageStart() { throw new Error("channel failed"); } }), /channel failed/);
+  assert.equal(state.hadPotentialSideEffects, true);
+});
+
+test("tool_call marks risk before finalizing preamble callbacks", async () => {
+  const state = createStreamState();
+  state.assistantText = "Updating the file.";
+  await assert.rejects(bridgeSdkStreamEvent({
+    type: "tool_call", call_id: "edit", name: "Write", status: "running",
+  }, state, { onAssistantMessageStart() { throw new Error("channel failed"); } }), /channel failed/);
+  assert.equal(state.hadPotentialSideEffects, true);
+});
+
 test("tool_call running emits start agent event", async () => {
   // Arrange
   const state = createStreamState();

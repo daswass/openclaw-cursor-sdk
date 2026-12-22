@@ -7,7 +7,7 @@ import {
   retryDelayMs,
   sleep,
 } from "./retry.mjs";
-import { drainSdkStream, resolveStreamedFinalText } from "./stream-bridge.mjs";
+import { createStreamState, drainSdkStream, resolveStreamedFinalText } from "./stream-bridge.mjs";
 import { flushFinalPartialReply } from "./final-partial.mjs";
 import {
   buildFailureResult,
@@ -34,7 +34,7 @@ function resolveApiKey() {
   const key = process.env.CURSOR_API_KEY?.trim();
   if (!key) {
     throw new Error(
-      "CURSOR_API_KEY is not set. Configure Cursor SDK provider auth or export CURSOR_API_KEY.",
+      "CURSOR_API_KEY is not set. Export CURSOR_API_KEY in the gateway process environment.",
     );
   }
   return key;
@@ -202,6 +202,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
         }
 
         await using _agent = agent;
+        // Keep live state even when wait() rejects before stream drain or a
+        // final callback/persistence operation fails after tools executed.
+        const state = createStreamState();
+        let dispatchUncertain = false;
+        let streamSettled = false;
 
         try {
           params.onExecutionPhase?.({
@@ -227,6 +232,7 @@ export function createCursorSdkHarness(pluginConfig = {}) {
             });
           }
 
+          dispatchUncertain = true;
           const run = await sendPrompt(agent, headroom.prompt);
           const stream = run.stream();
 
@@ -253,27 +259,29 @@ export function createCursorSdkHarness(pluginConfig = {}) {
                 idleTimeoutMs: watchdog.idleTimeoutMs,
                 abortSignal: params.abortSignal,
               }),
-          });
+          }, state);
+          streamPromise.then(
+            () => { streamSettled = true; },
+            () => { streamSettled = true; },
+          );
           const waitPromise = run.wait();
           streamPromise.catch(() => {});
           waitPromise.catch(() => {});
 
-          let state;
           let result;
           try {
-            const wrappedStreamPromise = streamPromise.then((value) => {
-              state = value;
-              return value;
-            });
-            [state, result] = await raceWithRunTimeoutAndAbort(
-              Promise.all([wrappedStreamPromise, waitPromise]),
+            [, result] = await raceWithRunTimeoutAndAbort(
+              Promise.all([streamPromise, waitPromise]),
               {
                 runTimeoutMs: watchdog.runTimeoutMs,
                 abortSignal: params.abortSignal,
               },
             );
+            dispatchUncertain = false;
           } catch (err) {
-            const partialState = state ?? err?.cursorSdkStreamState;
+            const partialState = state;
+            // Tools may still execute before their events have been observed.
+            if (!streamSettled) partialState.hadPotentialSideEffects = true;
             if (err instanceof CursorSdkWatchdogError) {
               console.warn(
                 `[cursor-sdk] ${err.message} (model=${params.modelId ?? "auto"}, session=${
@@ -291,7 +299,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
             if (params.abortSignal?.aborted) {
               throw err;
             }
-            if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
+            if (
+              attempt < DEFAULT_MAX_ATTEMPTS &&
+              !state.hadPotentialSideEffects &&
+              isRetryableCursorSdkError(err)
+            ) {
               await prepareCursorSdkRetry(params);
               forceFresh = true;
               continue;
@@ -310,6 +322,7 @@ export function createCursorSdkHarness(pluginConfig = {}) {
               state.lastError;
             if (
               attempt < DEFAULT_MAX_ATTEMPTS &&
+              !state.hadPotentialSideEffects &&
               isRetryableCursorSdkRunFailure({
                 elapsedMs,
                 lastError: terminalError,
@@ -357,7 +370,8 @@ export function createCursorSdkHarness(pluginConfig = {}) {
 
           return buildSuccessResult(params, state, agentId, resultText);
         } catch (err) {
-          const partialState = err?.cursorSdkStreamState;
+          const partialState = state;
+          if (dispatchUncertain) partialState.hadPotentialSideEffects = true;
           if (err instanceof CursorSdkWatchdogError) {
             console.warn(
               `[cursor-sdk] ${err.message} (model=${params.modelId ?? "auto"}, session=${
@@ -378,7 +392,11 @@ export function createCursorSdkHarness(pluginConfig = {}) {
               externalAbort: true,
             });
           }
-          if (attempt < DEFAULT_MAX_ATTEMPTS && isRetryableCursorSdkError(err)) {
+          if (
+            attempt < DEFAULT_MAX_ATTEMPTS &&
+            !state.hadPotentialSideEffects &&
+            isRetryableCursorSdkError(err)
+          ) {
             await prepareCursorSdkRetry(params);
             forceFresh = true;
             continue;

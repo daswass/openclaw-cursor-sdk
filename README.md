@@ -14,7 +14,7 @@ OpenClaw plugin that runs agent turns through the **Cursor SDK** (`@cursor/sdk`)
 - **Plugin id:** `cursor-sdk`
 - **Model refs:** `cursor-sdk/composer-2.5`, `cursor-sdk/auto`, …
 - **Harness id:** `cursor-sdk`
-- **Auth:** `CURSOR_API_KEY` environment variable (or OpenClaw provider auth)
+- **Auth:** `CURSOR_API_KEY` environment variable in the gateway process
 - **Session resume:** Cursor `agent_id` persisted under the OpenClaw state directory
 
 See [docs/ADR-001-repo-and-architecture.md](./docs/ADR-001-repo-and-architecture.md).
@@ -78,7 +78,7 @@ Enable the plugin and wire model refs with the SDK harness runtime:
 }
 ```
 
-Set `CURSOR_API_KEY` in your environment or through OpenClaw provider auth.
+Set `CURSOR_API_KEY` in the environment of the process running the OpenClaw gateway, then restart that process to pick up changes. This harness reads `process.env.CURSOR_API_KEY` directly; OpenClaw provider auth profiles and Cursor CLI login are not used by the harness.
 
 ### Telegram live previews (Codex-like)
 
@@ -93,6 +93,12 @@ Codex shows **tool progress** on the answer draft lane, not thinking text. Match
 Default plugin config keeps SDK thinking **off channels** (`streamThinkingToChannels: false`). Set `agents.defaults.reasoningDefault: "off"` and use `/reasoning off` in Telegram.
 
 Tool progress shows **Cursor SDK native tools only**, not OpenClaw plugin tools (Trello, skills, etc.).
+
+### Tool and security boundary
+
+The harness creates a local Cursor SDK agent with `local: { cwd }`. It does not forward OpenClaw tools, tool allow/deny lists, approval handlers, or sandbox settings. Stream callbacks report SDK tool activity; they do **not** authorize or intercept execution. Native SDK file/shell tools execute under Cursor SDK behavior and the gateway process’s OS permissions. `cwd` selects a working directory, not a filesystem or shell sandbox. Do not treat OpenClaw tool restrictions as enforcement for this runtime; use a separately constrained OS/container environment when isolation is required.
+
+Internal turn retries stop after a potentially mutating tool is observed, including shell, edits, MCP/delegation, and unknown tool names. Only known read-only tools are considered replay-safe. Uncertain dispatch and failures while the stream is still active are also marked unsafe. Failure results expose `replayMetadata.replaySafe: false`; upstream fallback/replay must honor it. This is duplicate-execution risk reduction, not transactional execution or an exactly-once guarantee.
 
 ## Development
 
@@ -126,7 +132,7 @@ Optional plugin config:
 
 | Script | Purpose |
 |--------|---------|
-| `npm test` | Stream bridge unit tests |
+| `npm test` | Harness retry, stream bridge, and supporting unit tests |
 | `npm run spike` | SDK stream smoke test (thinking, assistant, tool_call) |
 | `npm run models -- <filter>` | List models from `Cursor.models.list()` |
 | `npm run refresh-models` | Print the provider catalog (live when `CURSOR_API_KEY` is set) |
