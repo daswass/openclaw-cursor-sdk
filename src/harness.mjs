@@ -190,7 +190,6 @@ export function createCursorSdkHarness(pluginConfig = {}) {
           return buildFailureResult(params, message);
         }
 
-        await using _agent = agent;
         // Keep live state even when wait() rejects before stream drain or a
         // final callback/persistence operation fails after tools executed.
         const state = createStreamState();
@@ -395,6 +394,14 @@ export function createCursorSdkHarness(pluginConfig = {}) {
               ? `Cursor SDK error: ${err.message}`
               : String(err?.message ?? err);
           return buildFailureResult(params, message, partialState);
+        } finally {
+          // Node 22.13 supports the disposal symbol, but not await using syntax.
+          // Cleanup must not override the turn outcome or discard replay safety.
+          try {
+            await agent[Symbol.asyncDispose]();
+          } catch {
+            console.warn("[cursor-sdk] SDK agent disposal failed after turn attempt");
+          }
         }
       }
 

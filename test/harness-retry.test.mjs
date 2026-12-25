@@ -10,7 +10,7 @@ const tool = (name = "Shell", status = "running") => ({
 const success = { status: "completed", result: "Done." };
 const failure = { status: "error", id: "test-run", error: { code: "connection_stalled" } };
 
-async function runHarness(t, makeRun, params = {}, config = {}) {
+async function runHarness(t, makeRun, params = {}, config = {}, dispose = async () => {}) {
   const oldKey = process.env.CURSOR_API_KEY;
   process.env.CURSOR_API_KEY = "test-key-not-used";
   t.after(() => {
@@ -22,7 +22,7 @@ async function runHarness(t, makeRun, params = {}, config = {}) {
   const create = t.mock.method(Agent, "create", async () => ({
     // No agentId/sessionId: these tests never touch real session bindings.
     async send() { sends += 1; return makeRun(sends); },
-    async [Symbol.asyncDispose]() { disposals += 1; },
+    async [Symbol.asyncDispose]() { disposals += 1; await dispose(); },
   }));
   const result = await createCursorSdkHarness(config).runAttempt({
     provider: "cursor-sdk", modelId: "test", prompt: "test", ...params,
@@ -150,4 +150,12 @@ test("missing environment auth fails without opening an SDK agent", async (t) =>
   assert.match(result.promptError, /gateway process environment/);
   assert.equal(create.mock.callCount(), 0);
   assert.equal(result.replayMetadata.replaySafe, true);
+});
+
+test("disposal failure cannot erase replay risk after a mutating turn", async (t) => {
+  const out = await runHarness(t, () => ({
+    async *stream() { yield tool(); },
+    async wait() { return failure; },
+  }), {}, {}, async () => { throw transportError(); });
+  assertUnsafeSingleAttempt(out);
 });
