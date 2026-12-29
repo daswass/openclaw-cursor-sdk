@@ -12,8 +12,8 @@
  * rejection is treated as handled and the process keeps running. We register
  * into that Set (via its well-known global Symbol) so these benign Cursor
  * transport faults degrade to a no-op instead of a fatal crash + restart loop.
- * The actual agent turn still fails over to the cursor-cli fallback through the
- * harness result path.
+ * The actual agent turn still fails over through the harness result path and
+ * OpenClaw's configured model fallback chain.
  */
 
 const HANDLERS_GLOBAL_KEY = Symbol.for("openclaw.unhandledRejection.handlers");

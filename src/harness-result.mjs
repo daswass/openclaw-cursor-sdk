@@ -65,7 +65,7 @@ export function buildFailureResult(params, message, partialState = undefined, fl
   };
 }
 
-export function buildSuccessResult(params, state, agentId, finalText) {
+export function buildSuccessResult(params, state, agentId, finalText, transcript = undefined) {
   const assistantText = (finalText ?? "").trim();
   const assistantTexts = assistantText ? [assistantText] : [];
   const lastAssistant = assistantText
@@ -124,6 +124,17 @@ export function buildSuccessResult(params, state, agentId, finalText) {
       activeCount: state?.itemLifecycle?.activeCount ?? 0,
     },
     cursorSdkAgentId: agentId,
+    ...(transcript?.assistantTranscriptOwned === true
+      ? {
+          assistantTranscriptOwned: true,
+          ...(transcript.assistantTranscriptIdempotencyKey
+            ? {
+                assistantTranscriptIdempotencyKey:
+                  transcript.assistantTranscriptIdempotencyKey,
+              }
+            : {}),
+        }
+      : {}),
   };
 }
 

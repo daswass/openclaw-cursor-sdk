@@ -5,9 +5,14 @@ const CURSOR_SDK_ERROR_PREFIX_RE =
 
 const UNAVAILABLE_MARKERS = [
   /network request failed/i,
+  /fetch failed/i,
+  /key exchange/i,
+  /failed to connect/i,
   /\beconnrefused\b/i,
+  /\beconnreset\b/i,
   /\benotfound\b/i,
   /\betimedout\b/i,
+  /socket hang up/i,
   /service unavailable/i,
   /temporarily unavailable/i,
 ];
@@ -38,7 +43,7 @@ function matchesAny(haystack, patterns) {
 /**
  * Provider-owned failover classification for cursor-sdk harness errors.
  * OpenClaw's generic matcher often misses our prefixed strings (e.g. bare
- * "Cursor SDK run failed (run-…)"), which blocks model fallback to cursor-cli.
+ * "Cursor SDK run failed (run-…)"), which blocks the configured model fallback chain.
  */
 export function classifyCursorSdkFailoverReason(ctx) {
   const message = String(ctx?.errorMessage ?? "").trim();
