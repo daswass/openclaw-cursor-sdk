@@ -45,6 +45,15 @@ test("isRetryableCursorSdkRunFailure retries when stream state captured transpor
   );
 });
 
+test("isRetryableCursorSdkError retries API key-exchange fetch failures", () => {
+  assert.equal(
+    isRetryableCursorSdkError(
+      new Error("Failed to connect to API key exchange endpoint: fetch failed"),
+    ),
+    true,
+  );
+});
+
 test("isRetryableCursorSdkRunFailure retries connection_stalled codes from SDK 1.0.34+", () => {
   // Arrange // Act // Assert
   assert.equal(

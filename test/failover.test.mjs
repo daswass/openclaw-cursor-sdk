@@ -28,6 +28,16 @@ test("network and HTTP/2 transport faults classify for failover", () => {
   );
 });
 
+test("API key-exchange fetch failures classify as unavailable", () => {
+  assert.equal(
+    classifyCursorSdkFailoverReason({
+      errorMessage:
+        "Cursor SDK startup failed: Failed to connect to API key exchange endpoint: fetch failed",
+    }),
+    "unavailable",
+  );
+});
+
 test("unrelated errors are not classified by the provider hook", () => {
   assert.equal(
     classifyCursorSdkFailoverReason({ errorMessage: "user cancelled turn" }),

@@ -19,16 +19,15 @@ Build **`openclaw-cursor-sdk`** as a **standalone OpenClaw plugin repository**, 
 
 - **Harness callbacks:** Channel thinking previews and tool progress require `onReasoningStream` and `onAgentEvent` from a native harness, not a thin CLI subprocess wrapper.
 - **SDK typing:** `@cursor/sdk` exposes typed stream events (`SDKThinkingMessage`, `SDKToolUseMessage`) on `run.stream()`.
-- **Separation:** `cursor-cli` remains useful for subprocess-based integrations; this plugin targets full OpenClaw agent turns.
+- **Separation:** This plugin targets full OpenClaw agent turns. One-shot scripts can call `@cursor/sdk` directly.
 - **Upstream surface:** Prefer plugin-only delivery; touch OpenClaw core only if harness API gaps appear.
 
-## Coexistence with cursor-cli
+## Runtime split
 
 | Use case | Runtime |
 |----------|---------|
 | OpenClaw agent harness turns | `cursor-sdk/*` |
-| CLI subprocess / one-shot scripts | `cursor-cli/*` or raw SDK |
-| Rollback / parallel operation | Either plugin enabled independently |
+| CLI subprocess / one-shot scripts | raw `@cursor/sdk` |
 
 ## Session binding
 
@@ -51,11 +50,8 @@ Clear binding on `/new`, `/reset`, and harness `reset()`.
 
 ## Model catalog
 
-Phase 1: static allowlist in plugin + `npm run models` helper using `Cursor.models.list()`.
-
-Phase 2: dynamic refresh hook mirroring the cursor-cli catalog sync pattern.
+The provider catalog live-maps `Cursor.models.list()` when `CURSOR_API_KEY` is set, synthesizes the `auto` alias when the SDK only advertises `default`, and falls back to a static Auto / Grok / Gemini list when discovery is unavailable. `npm run models` remains the operator helper for the live SDK list. OpenClaw allowlists still decide which `cursor-sdk/*` refs are exposed.
 
 ## Related
 
-- [`openclaw-cursor-cli`](https://github.com/jeehou/openclaw-cursor-cli) — CLI subprocess plugin
 - OpenClaw bundled Codex harness — reference implementation for harness lifecycle

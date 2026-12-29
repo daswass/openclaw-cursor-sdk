@@ -4,7 +4,7 @@
  *
  * Usage:
  *   export CURSOR_API_KEY=...
- *   npm run spike -- [--model composer-2.5] [--prompt "..."] [--cwd /path/to/workspace]
+ *   npm run spike -- [--model default] [--prompt "..."] [--cwd /path/to/workspace]
  */
 
 import path from "node:path";
@@ -13,7 +13,7 @@ import { loadLocalEnv } from "./load-env.mjs";
 
 function parseArgs(argv) {
   const out = {
-    model: "composer-2.5",
+    model: "default",
     prompt:
       "Before answering, reason step by step internally. What is 17*23? Reply with the number only.",
     cwd: process.cwd(),

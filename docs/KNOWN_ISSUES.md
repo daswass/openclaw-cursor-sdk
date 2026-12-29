@@ -62,17 +62,35 @@ Configure under `plugins.entries.cursor-sdk.config` in `openclaw.json`. Restart 
 - Connect-guard suppresses benign background transport rejections so the gateway does not crash-loop
 - `@cursor/sdk` **1.2.0** includes idle HTTP/2 close + `connection_stalled` retries; plugin treats that code as retryable and maps `AgentBusyError` / `RunResult.error` for clearer failover
 
-**OpenClaw failover caveat:** When a session has an explicit model override (Control UI → `cursor-sdk/…`), OpenClaw sets `fallbackConfigured: false` and will **not** auto-failover to `cursor-cli`. Clear the session override or switch model back to defaults to allow fallback.
+**OpenClaw failover caveat:** When a session has an explicit model override (Control UI → `cursor-sdk/…`), OpenClaw sets `fallbackConfigured: false` and will **not** auto-failover along the configured model fallback chain. Clear the session override or switch model back to defaults to allow fallback.
 
-**Failover classification (2026-09-19):** The provider now registers `classifyFailoverReason` so generic `Cursor SDK run failed (run-…)` errors classify as `unavailable` and advance the configured model fallback chain (for example to `cursor-cli/*`). Restart the gateway after upgrading the plugin.
+**Failover classification (2026-09-19):** The provider now registers `classifyFailoverReason` so generic `Cursor SDK run failed (run-…)` errors classify as `unavailable` and advance the configured model fallback chain. Restart the gateway after upgrading the plugin.
 
-**Terra → cursor-sdk auto-failover may show Done with no UI reply (OpenClaw core):** When primary `openai/gpt-5.6-terra` (or similar) hits a usage limit and OpenClaw fails over to `cursor-sdk/*`, Control UI can mark the turn **done** / `fallbackNotice.activeModel: cursor-sdk/…` while the transcript still only has Terra’s empty `stopReason: "error"` assistant and **no SDK reply**. CLI `openclaw agent --model cursor-sdk/default` can still return text. Channel delivery (Control UI / Telegram) may still show no bubble even for session-primary `cursor-sdk/*` — investigate transcript commit vs channel partials. Root cause for failover-without-transcript is OpenClaw cross-runtime settlement (not fully fixable in this plugin). **Interim:** try `cursor-cli/*` if SDK channel delivery stays blank; clear session model overrides when you want global fallbacks again.
+**Terra → cursor-sdk auto-failover may show Done with no UI reply:** When primary `openai/gpt-5.6-terra` (or similar) hits a usage limit and OpenClaw fails over to `cursor-sdk/*`, Control UI can mark the turn **done** while the transcript still has no SDK reply. OpenClaw 2026.12.3 persists CLI assistant rows itself; plugin-harness turns must mirror the assistant reply into the OpenClaw transcript. Cross-runtime settlement can still drop a failover reply even after that mirror. Clear session model overrides when you want global fallbacks again.
 
-**Plugin hardenings (delivery when the harness does run):** End-of-turn `flushFinalPartialReply` re-emits the final answer with `replace: true`; model-fallback attempts force a fresh `Agent.create` (no stale resume); empty/failure results set `agentHarnessResultClassification: "empty"`.
+**Plugin hardenings (delivery when the harness does run):** End-of-turn `flushFinalPartialReply` re-emits the final answer with `replace: true`; the harness now also persists the assistant reply into the OpenClaw transcript and sets `assistantTranscriptOwned`; model-fallback attempts force a fresh `Agent.create` (no stale resume); empty/failure results set `agentHarnessResultClassification: "empty"`.
+
+## Cursor SDK: captured `rg` / `cursorsandbox` ENOENT after plugin capture
+
+**Symptom:** Gateway logs `spawn .../plugin-captures/.../bin/rg ENOENT` on cursor-sdk turns. The captured path is a dangling symlink into a cleaned native-admission directory.
+
+**Plugin mitigation (2026-12-29):** On register and at the start of each turn, replace captured `rg` / `cursorsandbox` symlinks with a real local copy from the live plugin checkout, `plugins.load.paths`, or PATH. A healthy symlink into another capture is not left in place, because later capture cleanup can dangle it.
+
+## Cursor SDK: restricted conversation tool policy
+
+**Symptom:** Cron or other restricted conversations fail with `Cursor SDK cannot enforce this conversation's tool policy`.
+
+**Plugin mitigation (2026-12-29):** The harness declares `conversationToolPolicySupport: "exact"` and isolates or narrows native SDK tools (`tools: []` when the host marks the turn restricted). Declared native tool names must be real OpenClaw profile tools; unknown names such as `grep` make core isolate the SDK surface on ordinary coding sessions. Restart the gateway after upgrading the plugin.
+
+## Cursor SDK: API key-exchange `fetch failed`
+
+**Symptom:** Startup fails with `Failed to connect to API key exchange endpoint: fetch failed`.
+
+**Plugin mitigation (2026-12-29):** Treat key-exchange / `fetch failed` transport errors as retryable and classify them as `unavailable` so model fallback can continue.
 
 **Hygiene:**
 - `node scripts/cleanup-sessions.mjs --apply` — prune stale bindings
 - Kill orphaned `agent --use-system-ca` processes if they accumulate
 - Restart the OpenClaw gateway after plugin changes
 
-**Status:** Under active hardening. If failures persist after gateway restart, use `cursor-cli/composer-2.5` as interim backend while investigating upstream SDK/API limits.
+**Status:** Under active hardening. If failures persist after gateway restart, inspect SDK/API transport and the configured OpenClaw fallback chain.

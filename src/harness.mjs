@@ -27,6 +27,12 @@ import {
   raceWithRunTimeoutAndAbort,
   resolveWatchdogConfig,
 } from "./run-watchdog.mjs";
+import { repairCursorSdkNativeBins } from "./native-bins.mjs";
+import {
+  CURSOR_SDK_NATIVE_OPENCLAW_TOOLS,
+  resolveCursorSdkToolRestriction,
+} from "./tool-policy.mjs";
+import { persistCursorSdkAssistantTranscript } from "./transcript-mirror.mjs";
 
 const HARNESS_ID = "cursor-sdk";
 const PROVIDER_ID = "cursor-sdk";
@@ -99,6 +105,7 @@ async function openAgent(params, pluginConfig, { forceFresh = false } = {}) {
     apiKey,
     model,
     local: { cwd },
+    ...resolveCursorSdkToolRestriction(params),
   };
 
   if (boundAgentId) {
@@ -140,6 +147,9 @@ export function createCursorSdkHarness(pluginConfig = {}) {
   return {
     id: HARNESS_ID,
     label: "Cursor SDK",
+    conversationToolPolicySupport: "exact",
+    conversationToolPolicyNativeTools: CURSOR_SDK_NATIVE_OPENCLAW_TOOLS,
+    conversationToolPolicySafeDenyTools: CURSOR_SDK_NATIVE_OPENCLAW_TOOLS,
 
     supports(ctx) {
       if (ctx.provider !== PROVIDER_ID) {
@@ -150,6 +160,7 @@ export function createCursorSdkHarness(pluginConfig = {}) {
 
     async runAttempt(params) {
       return withCursorSdkConnectionGate(async () => {
+      repairCursorSdkNativeBins();
       params.onExecutionStarted?.();
       params.onExecutionPhase?.({
         phase: "attempt_dispatch",
@@ -357,7 +368,8 @@ export function createCursorSdkHarness(pluginConfig = {}) {
             resultText,
           );
 
-          return buildSuccessResult(params, state, agentId, resultText);
+          const transcript = await persistCursorSdkAssistantTranscript(params, resultText);
+          return buildSuccessResult(params, state, agentId, resultText, transcript);
         } catch (err) {
           const partialState = state;
           if (dispatchUncertain) partialState.hadPotentialSideEffects = true;

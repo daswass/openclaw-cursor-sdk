@@ -1,8 +1,9 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/core";
 import { installCursorConnectTransportGuard } from "./src/connect-guard.mjs";
 import { createCursorSdkHarness } from "./src/harness.mjs";
-import { listCursorSdkCatalogModels } from "./src/catalog.mjs";
+import { listCursorSdkCatalogModels, mapSdkModel } from "./src/catalog.mjs";
 import { classifyCursorSdkFailoverReason } from "./src/failover.mjs";
+import { repairCursorSdkNativeBins } from "./src/native-bins.mjs";
 
 const PROVIDER_ID = "cursor-sdk";
 
@@ -13,6 +14,7 @@ export default definePluginEntry({
     "OpenClaw agent harness that runs turns through the local Cursor SDK (@cursor/sdk) with native thinking stream support.",
   register(api) {
     installCursorConnectTransportGuard();
+    repairCursorSdkNativeBins();
     const pluginConfig = api?.pluginConfig ?? {};
     const harness = createCursorSdkHarness(pluginConfig);
 
@@ -31,21 +33,13 @@ export default definePluginEntry({
           run: async () => listCursorSdkCatalogModels(),
         },
         resolveDynamicModel: (ctx) => {
-          const id = String(ctx.modelId ?? "").trim();
-          const autoRouted = id === "default" || id === "auto" || id === "auto-smart";
+          const mapped = mapSdkModel({ id: ctx.modelId });
+          if (!mapped) {
+            return null;
+          }
           return {
-            id,
-            name: id,
-            provider: PROVIDER_ID,
+            ...mapped,
             api: "openai-completions",
-            reasoning:
-              id === "composer-2.5" ||
-              id.includes("thinking") ||
-              id.includes("opus"),
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: autoRouted ? 1048576 : 200000,
-            maxTokens: autoRouted ? 131072 : 32768,
           };
         },
         classifyFailoverReason: classifyCursorSdkFailoverReason,

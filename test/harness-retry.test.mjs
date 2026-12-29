@@ -141,6 +141,57 @@ test("hard timeout while wait is pending retains tool side effects", async (t) =
   assert.equal(out.result.timedOut, true);
 });
 
+test("restricted tool policy opens the SDK agent with no native tools", async (t) => {
+  const oldKey = process.env.CURSOR_API_KEY;
+  process.env.CURSOR_API_KEY = "test-key-not-used";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.CURSOR_API_KEY;
+    else process.env.CURSOR_API_KEY = oldKey;
+  });
+  let created;
+  t.mock.method(Agent, "create", async (options) => {
+    created = options;
+    return {
+      async send() {
+        return {
+          async *stream() {},
+          async wait() { return success; },
+        };
+      },
+      async [Symbol.asyncDispose]() {},
+    };
+  });
+  const result = await createCursorSdkHarness().runAttempt({
+    provider: "cursor-sdk",
+    modelId: "test",
+    prompt: "test",
+    pluginHarnessToolPolicyRestricted: true,
+  });
+  assert.deepEqual(created.tools, []);
+  assert.equal(result.promptError, null);
+});
+
+test("successful turns persist the assistant reply when a session manager is present", async (t) => {
+  const appended = [];
+  const out = await runHarness(t, () => ({
+    async *stream() {},
+    async wait() { return success; },
+  }), {
+    sessionId: "sess-persist",
+    sessionKey: "agent:main:sess-persist",
+    runId: "run-persist",
+    sessionManager: {
+      async appendMessageAsync(message) {
+        appended.push(message);
+      },
+    },
+  });
+  assert.equal(out.result.promptError, null);
+  assert.equal(out.result.assistantTranscriptOwned, true);
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].content[0].text, "Done.");
+});
+
 test("missing environment auth fails without opening an SDK agent", async (t) => {
   const oldKey = process.env.CURSOR_API_KEY;
   delete process.env.CURSOR_API_KEY;

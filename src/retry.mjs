@@ -17,16 +17,47 @@ export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const RETRYABLE_TRANSPORT_MARKERS = [
+  "fetch failed",
+  "key exchange",
+  "failed to connect",
+  "network request failed",
+  "econnreset",
+  "econnrefused",
+  "enotfound",
+  "etimedout",
+  "socket hang up",
+];
+
+function errorHaystack(err) {
+  if (err == null) {
+    return "";
+  }
+  if (typeof err === "string") {
+    return err;
+  }
+  const parts = [err.name, err.message, err.code, err.cause?.message, err.cause?.code];
+  return parts.filter(Boolean).join(" ");
+}
+
+export function isRetryableCursorSdkTransportFailure(err) {
+  const haystack = errorHaystack(err).toLowerCase();
+  return RETRYABLE_TRANSPORT_MARKERS.some((marker) => haystack.includes(marker));
+}
+
 export function isRetryableCursorSdkError(err) {
   if (err instanceof CursorAgentError && err.isRetryable) {
     return true;
   }
-  return isBenignCursorConnectTransportError(err);
+  return isBenignCursorConnectTransportError(err) || isRetryableCursorSdkTransportFailure(err);
 }
 
 export function isRetryableCursorSdkRunFailure({ elapsedMs, lastError }) {
   if (typeof lastError === "string" && lastError.trim()) {
     if (isBenignCursorConnectTransportError({ message: lastError })) {
+      return true;
+    }
+    if (isRetryableCursorSdkTransportFailure(lastError)) {
       return true;
     }
     if (lastError.includes("connection_stalled")) {
@@ -40,6 +71,9 @@ export function isRetryableCursorSdkRunFailure({ elapsedMs, lastError }) {
       return true;
     }
     if (isBenignCursorConnectTransportError(lastError)) {
+      return true;
+    }
+    if (isRetryableCursorSdkTransportFailure(lastError)) {
       return true;
     }
   }
