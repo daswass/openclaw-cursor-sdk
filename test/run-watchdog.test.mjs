@@ -8,6 +8,12 @@ import {
 } from "../src/run-watchdog.mjs";
 import { drainSdkStream } from "../src/stream-bridge.mjs";
 
+// Production watchdog timers are deliberately unrefed.
+function keepEventLoopAlive(t) {
+  const timer = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(timer));
+}
+
 test("resolveWatchdogConfig applies defaults and clamps invalid values", () => {
   assert.deepEqual(resolveWatchdogConfig({}), {
     idleTimeoutMs: 180_000,
@@ -23,7 +29,8 @@ test("resolveWatchdogConfig applies defaults and clamps invalid values", () => {
   });
 });
 
-test("raceWithIdleAndAbort times out when the promise never settles", async () => {
+test("raceWithIdleAndAbort times out when the promise never settles", async (t) => {
+  keepEventLoopAlive(t);
   await assert.rejects(
     () =>
       raceWithIdleAndAbort(new Promise(() => {}), {
@@ -56,7 +63,8 @@ test("raceWithIdleAndAbort honors abortSignal", async () => {
   );
 });
 
-test("raceWithRunTimeoutAndAbort enforces hard timeout", async () => {
+test("raceWithRunTimeoutAndAbort enforces hard timeout", async (t) => {
+  keepEventLoopAlive(t);
   await assert.rejects(
     () =>
       raceWithRunTimeoutAndAbort(new Promise(() => {}), {
@@ -71,7 +79,8 @@ test("raceWithRunTimeoutAndAbort enforces hard timeout", async () => {
   );
 });
 
-test("drainSdkStream raceNext can abort a hung iterator", async () => {
+test("drainSdkStream raceNext can abort a hung iterator", async (t) => {
+  keepEventLoopAlive(t);
   const hungStream = {
     async *[Symbol.asyncIterator]() {
       await new Promise(() => {});

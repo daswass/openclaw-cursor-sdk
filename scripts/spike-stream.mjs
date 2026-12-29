@@ -45,8 +45,9 @@ async function main() {
   console.log(`prompt=${JSON.stringify(args.prompt)}`);
   console.log("--- stream ---");
 
+  let agent;
   try {
-    await using agent = await Agent.create({
+    agent = await Agent.create({
       apiKey,
       model: { id: args.model },
       local: { cwd: args.cwd },
@@ -88,15 +89,20 @@ async function main() {
       JSON.stringify({ status: result.status, thinkingChars, assistantChars }, null, 2),
     );
     const ok = result.status === "finished" || result.status === "completed";
-    process.exit(ok ? 0 : 2);
+    process.exitCode = ok ? 0 : 2;
   } catch (err) {
     if (err instanceof CursorAgentError) {
       console.error(`CursorAgentError: ${err.message} retryable=${err.isRetryable}`);
     } else {
       console.error(err);
     }
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    await agent?.[Symbol.asyncDispose]();
   }
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

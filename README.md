@@ -26,7 +26,7 @@ See [docs/ADR-001-repo-and-architecture.md](./docs/ADR-001-repo-and-architecture
 
 ## Requirements
 
-- Node.js 22.13+ (required by `@cursor/sdk`)
+- Node.js 24.16.0 or newer on 24.x, or 26.1.0 or newer (matches current OpenClaw; Node 25 is unsupported)
 - OpenClaw plugin API 2026.5.7+ (devDependency 2026.5.12). Transcript mirroring was verified on OpenClaw 2026.12.3.
 - A Cursor API key with SDK access
 
